@@ -1,0 +1,1136 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>MOLOPOLY - 雲端同步加強版</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+    <script src="/socket.io/socket.io.js"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;900&display=swap');
+        *, *::before, *::after { box-sizing: border-box; }
+        body { font-family: 'Noto Sans TC', sans-serif; background-color: #f1f5f9; padding: 1rem; }
+
+        /* ══ 設定頁按鈕（維持原樣）══ */
+        .btn-action { 
+            background: #1e293b; color: #facc15; padding: 1rem 1.5rem; font-weight: 900;
+            letter-spacing: 0.1em; transition: all 0.15s; text-transform: uppercase; font-size: 1.1rem;
+            border: 4px solid #000; box-shadow: 6px 6px 0px #000; cursor: pointer; display: inline-block;
+        }
+        .btn-action:hover  { background: #000; color: #fde047; transform: translate(-2px,-2px); box-shadow: 8px 8px 0px #000; }
+        .btn-action:active { transform: translate(3px,3px); box-shadow: 0px 0px 0px #000; }
+        .btn-action:disabled { background: #9ca3af; color: #f3f4f6; cursor: not-allowed; opacity: 0.5; box-shadow: none; transform: none; }
+
+        /* ══ 遊戲畫面：全螢幕固定 ══ */
+        #game-screen {
+            position: fixed; inset: 0;
+            display: none;
+            padding: 8px;
+            background: #f1f5f9;
+        }
+        #game-screen.visible { display: flex; }
+        #game-screen > div {
+            display: flex;
+            flex-direction: row;
+            width: 100%; height: 100%;
+            gap: 8px;
+        }
+
+        /* 棋盤區：佔 2/3，棋盤是正方形取可用高寬最小值 */
+        #board-wrap {
+            flex: 2;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            min-width: 0;
+            overflow: hidden;
+        }
+        .board-grid {
+            display: grid;
+            grid-template-columns: repeat(11, 1fr);
+            grid-template-rows: repeat(11, 1fr);
+            gap: 2px;
+            /* 正方形：高度不超過視窗，寬度不超過 2/3 視窗寬 */
+            width:  min(calc(100vh - 16px), calc(66.66vw - 14px));
+            height: min(calc(100vh - 16px), calc(66.66vw - 14px));
+            background-color: #000;
+            border: 8px solid #000;
+            position: relative;
+            flex-shrink: 0;
+        }
+        .center-logo {
+            position: absolute; top: 50%; left: 50%;
+            transform: translate(-50%,-50%) rotate(-45deg);
+            font-size: clamp(2.5rem, 7vmin, 8rem);
+            font-weight: 900; color: #f59e0b; opacity: 0.35; pointer-events: none;
+            letter-spacing: 0.05em; text-shadow: 0 0 20px rgba(245,158,11,0.4);
+        }
+        .cell {
+            background-color: white; display: flex; flex-direction: column;
+            align-items: center; justify-content: space-between;
+            font-size: clamp(0.45rem, 0.95vmin, 0.85rem);
+            position: relative; padding: 2px 1px; text-align: center; overflow: hidden;
+        }
+        .cell-name { font-weight: 900; line-height: 1.1; height: 2.2em; display: flex; align-items: center; justify-content: center; }
+        .cell-icon  { font-size: clamp(0.9rem, 2.1vmin, 1.9rem); margin: 1px 0; }
+        .price-text {
+            color: #64748b; font-family: monospace; font-weight: 700;
+            font-size: clamp(0.38rem, 0.75vmin, 0.7rem);
+            margin-top: auto; border-top: 1px solid #e2e8f0;
+            width: 100%; background: #f8fafc; height: 1.5em; line-height: 1.5em;
+        }
+        .player-token {
+            width: clamp(14px, 1.8vmin, 26px); height: clamp(14px, 1.8vmin, 26px);
+            border-radius: 50%; border: 2px solid white;
+            box-shadow: 0 0 0 2px #000, 0 2px 6px rgba(0,0,0,0.7);
+            font-size: clamp(7px, 1.1vmin, 13px);
+            display: flex; align-items: center; justify-content: center;
+            color: white; transition: all 0.4s; z-index: 30; position: relative;
+        }
+
+        /* 側邊欄：佔 1/3 空間，可捲動 */
+        .side-panel {
+            flex: 1;
+            min-width: 0;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            overflow-y: auto;
+            height: 100%;
+            padding-right: 2px;
+        }
+
+        /* 骰子 */
+        .dice-svg { width: clamp(40px, 5vmin, 72px); height: clamp(40px, 5vmin, 72px); display: inline-block; }
+        .dice-animation .dice-svg { animation: roll 0.15s infinite; }
+        .dice-animation { animation: roll 0.15s infinite; }
+        @keyframes roll { 0%{transform:scale(1)rotate(0deg)}50%{transform:scale(1.1)rotate(180deg)}100%{transform:scale(1)rotate(360deg)} }
+        .modal-overlay { background-color: rgba(0,0,0,0.85); backdrop-filter: blur(8px); }
+
+        /* 手機直向：棋盤全寬在上，側欄在下捲動 */
+        @media (max-width: 700px) {
+            #game-screen { padding: 4px; overflow-y: auto; }
+            #game-screen > div { flex-direction: column; height: auto; min-height: 100%; }
+            #board-wrap { flex: none; padding: 4px 0; }
+            .board-grid {
+                width:  min(calc(100vw - 8px), calc(100vh - 200px));
+                height: min(calc(100vw - 8px), calc(100vh - 200px));
+            }
+            .side-panel { flex: none; height: auto; overflow-y: visible; }
+        }
+
+        /* ══ 設定頁原有樣式（不動）══ */
+        .tab-btn { padding: 0.6rem 1.5rem; font-weight: 900; border: 3px solid #000; cursor: pointer; transition: all 0.15s; font-size: 1rem; }
+        .tab-btn.active { background: #facc15; color: #000; }
+        .tab-btn:not(.active) { background: #fff; color: #000; }
+        .qbank-card { background: #fff; border: 4px solid #000; padding: 1rem; margin-bottom: 0.5rem; position: relative; }
+        .qbank-tag { display: inline-block; padding: 2px 10px; font-weight: 900; font-size: 0.75rem; border: 2px solid #000; }
+        .tag-chance { background: #fef9c3; }
+        .tag-destiny { background: #e0e7ff; }
+        .step-indicator { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 1.5rem; }
+        .step-dot { width: 2rem; height: 2rem; border-radius: 50%; border: 3px solid #000; display: flex; align-items: center; justify-content: center; font-weight: 900; font-size: 0.85rem; }
+        .step-dot.done { background: #facc15; }
+        .step-dot.current { background: #1e293b; color: #facc15; }
+        .step-dot.pending { background: #f1f5f9; color: #94a3b8; }
+        .step-line { flex: 1; height: 3px; background: #000; }
+        input[type="text"], textarea { border: 3px solid #000; padding: 0.5rem 0.75rem; font-weight: 700; font-size: 1rem; width: 100%; }
+        input[type="text"]:focus, textarea:focus { outline: 3px solid #facc15; }
+        .quiz-modal { animation: popIn 0.25s cubic-bezier(0.34,1.56,0.64,1); }
+        @keyframes popIn { 0%{transform:scale(0.7);opacity:0}100%{transform:scale(1);opacity:1} }
+        .answer-correct { background: #dcfce7 !important; border-color: #16a34a !important; }
+        .answer-wrong   { background: #fee2e2 !important; border-color: #dc2626 !important; }
+        .money-badge { display: inline-block; padding: 0.3rem 1rem; font-size: 1.5rem; font-weight: 900; border: 3px solid #000; }
+        .money-plus  { background: #dcfce7; color: #16a34a; }
+        .money-minus { background: #fee2e2; color: #dc2626; }
+    </style>
+</head>
+<body class="p-4">
+
+<div id="app" class="max-w-7xl mx-auto">
+
+    <!-- ════════════════════════════════════
+         步驟 0：輸入機會 & 命運題庫（新增）
+    ════════════════════════════════════ -->
+    <div id="step-1" class="bg-white p-10 border-[8px] border-black shadow-2xl">
+        <div class="step-indicator">
+            <div class="step-dot current">1</div><div class="step-line"></div>
+            <div class="step-dot pending">2</div><div class="step-line"></div>
+            <div class="step-dot pending">▶</div>
+        </div>
+
+        <h1 class="text-3xl font-black mb-2 border-b-4 border-yellow-400 pb-2">1. 設定機會 &amp; 命運題庫</h1>
+        <p class="text-gray-500 mb-6 font-bold">走到「機會」或「命運」格子時，會隨機抽出題目。答對隨機加錢，答錯隨機扣錢（2000–4000）。</p>
+
+        <!-- 分頁切換 -->
+        <div class="flex gap-0 mb-6">
+            <button class="tab-btn active" id="tab-chance" onclick="switchTab('chance')">❓ 機會題庫</button>
+            <button class="tab-btn" id="tab-destiny" onclick="switchTab('destiny')">🔮 命運題庫</button>
+        </div>
+
+        <!-- 機會題庫輸入 -->
+        <div id="panel-chance">
+            <div class="flex gap-4 mb-4 flex-wrap">
+                <!-- 手動輸入 -->
+                <div class="flex-1 min-w-64">
+                    <label class="block font-black mb-1">手動輸入（每行一題，格式：題目？答案）</label>
+                    <textarea id="chance-text" rows="8" placeholder="範例：
+台灣最高的山是哪座？玉山
+NBA 籃球比賽每節幾分鐘？12
+太陽系有幾顆行星？8" class="font-mono text-sm"></textarea>
+                </div>
+                <!-- 上傳檔案 -->
+                <div class="flex-1 min-w-64 flex flex-col">
+                    <label class="block font-black mb-1">或上傳 .txt 檔（同格式）</label>
+                    <label class="flex-1 flex flex-col items-center justify-center border-4 border-dashed border-black bg-yellow-50 cursor-pointer hover:bg-yellow-100 transition min-h-32" id="chance-upload-label">
+                        <span class="text-4xl mb-2">📂</span>
+                        <span class="font-black text-sm">點此上傳或拖曳</span>
+                        <span id="chance-file-name" class="text-xs text-gray-500 mt-1">尚未選擇檔案</span>
+                        <input type="file" id="chance-file" accept=".txt,.csv" class="hidden" onchange="handleFileUpload('chance')">
+                    </label>
+                </div>
+            </div>
+            <button onclick="parseAndPreview('chance')" class="btn-action mb-4">解析並預覽機會題目 →</button>
+            <div id="chance-preview" class="space-y-1 max-h-48 overflow-y-auto"></div>
+        </div>
+
+        <!-- 命運題庫輸入 -->
+        <div id="panel-destiny" class="hidden">
+            <div class="flex gap-4 mb-4 flex-wrap">
+                <div class="flex-1 min-w-64">
+                    <label class="block font-black mb-1">手動輸入（每行一題，格式：題目？答案）</label>
+                    <textarea id="destiny-text" rows="8" placeholder="範例：
+世界上最長的河流是？尼羅河
+水的化學式是？H2O
+台灣的首都是？台北" class="font-mono text-sm"></textarea>
+                </div>
+                <div class="flex-1 min-w-64 flex flex-col">
+                    <label class="block font-black mb-1">或上傳 .txt 檔（同格式）</label>
+                    <label class="flex-1 flex flex-col items-center justify-center border-4 border-dashed border-black bg-indigo-50 cursor-pointer hover:bg-indigo-100 transition min-h-32">
+                        <span class="text-4xl mb-2">📂</span>
+                        <span class="font-black text-sm">點此上傳或拖曳</span>
+                        <span id="destiny-file-name" class="text-xs text-gray-500 mt-1">尚未選擇檔案</span>
+                        <input type="file" id="destiny-file" accept=".txt,.csv" class="hidden" onchange="handleFileUpload('destiny')">
+                    </label>
+                </div>
+            </div>
+            <button onclick="parseAndPreview('destiny')" class="btn-action mb-4">解析並預覽命運題目 →</button>
+            <div id="destiny-preview" class="space-y-1 max-h-48 overflow-y-auto"></div>
+        </div>
+
+        <!-- 統計與下一步 -->
+        <div class="mt-8 p-4 bg-slate-900 text-white flex flex-wrap items-center gap-6 justify-between border-4 border-black">
+            <div class="flex gap-6">
+                <div><span class="text-yellow-400 font-black text-2xl" id="count-chance">0</span><span class="ml-2 font-bold">機會題</span></div>
+                <div><span class="text-indigo-300 font-black text-2xl" id="count-destiny">0</span><span class="ml-2 font-bold">命運題</span></div>
+            </div>
+            <button onclick="goToStep2()" class="btn-action text-lg" id="btn-next-step0">下一步：生成 QR Code →</button>
+        </div>
+        <p class="text-xs text-gray-400 mt-2 font-bold">※ 機會/命運題庫可以為空，遊戲中會略過問答直接判定效果。</p>
+    </div>
+
+    <!-- ════════════════════════════════════
+         步驟 2：等待玩家加入
+    ════════════════════════════════════ -->
+    <div id="step-2" class="hidden bg-white p-10 border-[8px] border-black shadow-2xl text-center">
+        <div class="step-indicator">
+            <div class="step-dot done">✓</div><div class="step-line"></div>
+            <div class="step-dot current">2</div><div class="step-line"></div>
+            <div class="step-dot pending">▶</div>
+        </div>
+        <h1 class="text-3xl font-black mb-4 italic">2. 掃描加入連線</h1>
+        <div class="flex flex-col md:flex-row justify-around items-center gap-10 p-6">
+            <div id="qrcode-container" class="border-[10px] border-black p-4 bg-white"></div>
+            <div class="flex-1 w-full text-left">
+                 <h3 class="text-xl font-black mb-4 underline">已連線玩家：</h3>
+                 <div id="player-setup-list" class="space-y-2 text-lg font-bold"></div>
+            </div>
+        </div>
+        <button id="start-game-btn" onclick="emitStart()" class="btn-action px-20 mt-8 hidden text-2xl">全員到齊，開始遊戲！</button>
+    </div>
+
+    <!-- ════════════════════════════════════
+         手機端：加入遊戲介面
+    ════════════════════════════════════ -->
+    <div id="remote-join" class="hidden bg-white p-10 border-[8px] border-black shadow-2xl">
+        <h1 class="text-3xl font-black mb-6 italic">加入 MOLOPOLY</h1>
+        <input id="p-name-input" placeholder="請輸入你的暱稱" class="w-full p-4 border-4 border-black mb-6 text-xl font-bold">
+        <button onclick="joinAsPlayer()" class="btn-action w-full text-2xl py-5">確認加入</button>
+    </div>
+
+</div><!-- /#app -->
+
+<!-- ════════════════════════════════════
+     步驟 3：正式遊戲畫面（在 #app 外，避免被 display:none 影響）
+════════════════════════════════════ -->
+<div id="game-screen">
+        <div>
+            <div id="board-wrap">
+                <div id="board" class="board-grid shadow-2xl">
+                    <div class="center-logo">MOLOPOLY</div>
+                </div>
+            </div>
+            <div class="side-panel">
+                <div class="bg-slate-900 text-white p-6 border-l-[12px] border-yellow-400 shadow-xl">
+                    <div class="flex items-center space-x-6">
+                        <div id="active-player-token" class="w-16 h-16 rounded-full border-4 border-white flex items-center justify-center text-4xl"></div>
+                        <div>
+                            <p id="active-player-name" class="font-black text-2xl italic"></p>
+                            <p id="active-player-money" class="text-yellow-400 font-mono text-3xl font-black"></p>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="bg-white p-8 text-center border-4 border-black shadow-lg">
+                    <div id="dice-display" class="mb-6 flex justify-center"></div>
+                    <button id="roll-btn" onclick="requestRoll()" class="btn-action w-full py-6 text-3xl italic">擲骰子</button>
+                </div>
+
+                <div id="player-status-list" class="grid gap-2"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- ════════════════════════════════════
+         Modal 彈窗（含答題模式）
+    ════════════════════════════════════ -->
+    <div id="modal" class="hidden fixed inset-0 modal-overlay flex items-center justify-center z-50 p-4">
+        <div class="quiz-modal bg-white w-full max-w-md border-[8px] border-black p-8 shadow-[10px_10px_0px_black]">
+            <h3 id="modal-title" class="text-xl font-black mb-4 bg-yellow-400 p-2 inline-block border-2 border-black"></h3>
+            <div id="modal-content" class="mb-8 text-lg font-bold"></div>
+            <div id="modal-action" class="flex flex-col space-y-3"></div>
+        </div>
+    </div>
+
+    <!-- 答題彈窗 -->
+    <div id="quiz-modal" class="hidden fixed inset-0 modal-overlay flex items-center justify-center z-50 p-4">
+        <div class="quiz-modal bg-white w-full max-w-lg border-[8px] border-black p-8 shadow-[10px_10px_0px_black]" id="quiz-modal-inner">
+            <div class="flex items-center gap-3 mb-4">
+                <span id="quiz-type-badge" class="qbank-tag tag-chance text-sm px-3 py-1">❓ 機會</span>
+                <span class="font-black text-sm text-gray-500">隨機抽題</span>
+            </div>
+            <h3 class="text-2xl font-black mb-6 leading-snug" id="quiz-question"></h3>
+            <div class="mb-4">
+                <label class="block font-black mb-2 text-sm">輸入你的答案：</label>
+                <input type="text" id="quiz-answer-input" placeholder="請輸入答案…" class="text-xl"
+                    onkeydown="if(event.key==='Enter') submitQuizAnswer()">
+            </div>
+            <div id="quiz-result" class="hidden mb-4 p-4 border-4 text-center">
+                <div class="text-2xl font-black mb-1" id="quiz-result-text"></div>
+                <div class="text-sm font-bold text-gray-600" id="quiz-result-sub"></div>
+                <div class="mt-3" id="quiz-money-badge"></div>
+            </div>
+            <div id="quiz-action" class="flex gap-3">
+                <button onclick="submitQuizAnswer()" id="quiz-submit-btn" class="btn-action flex-1">確認答案</button>
+            </div>
+        </div>
+    </div>
+
+<script>
+    // ══════════════════════════════════════════
+    // SVG 骰子
+    // ══════════════════════════════════════════
+    function makeDiceSVG(n) {
+        const dotPositions = {
+            1: [[50,50]],
+            2: [[28,28],[72,72]],
+            3: [[28,28],[50,50],[72,72]],
+            4: [[28,28],[72,28],[28,72],[72,72]],
+            5: [[28,28],[72,28],[50,50],[28,72],[72,72]],
+            6: [[28,22],[72,22],[28,50],[72,50],[28,78],[72,78]]
+        };
+        const dots = (dotPositions[n]||[]).map(([cx,cy]) =>
+            `<circle cx="${cx}" cy="${cy}" r="7" fill="#1e293b"/>`
+        ).join('');
+        return `<svg class="dice-svg" viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+                <linearGradient id="dg${n}" x1="0%" y1="0%" x2="100%" y2="100%">
+                    <stop offset="0%" style="stop-color:#ffffff"/>
+                    <stop offset="100%" style="stop-color:#e2e8f0"/>
+                </linearGradient>
+            </defs>
+            <rect x="4" y="4" width="92" height="92" rx="18" ry="18" fill="#1e293b" opacity="0.25"/>
+            <rect x="2" y="2" width="92" height="92" rx="18" ry="18" fill="url(#dg${n})" stroke="#1e293b" stroke-width="4"/>
+            ${dots}
+        </svg>`;
+    }
+    function makeDiceIdleSVG() {
+        return `<svg class="dice-svg" viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+                <linearGradient id="dgidle" x1="0%" y1="0%" x2="100%" y2="100%">
+                    <stop offset="0%" style="stop-color:#fef9c3"/>
+                    <stop offset="100%" style="stop-color:#fbbf24"/>
+                </linearGradient>
+            </defs>
+            <rect x="4" y="4" width="92" height="92" rx="18" ry="18" fill="#000" opacity="0.2"/>
+            <rect x="2" y="2" width="92" height="92" rx="18" ry="18" fill="url(#dgidle)" stroke="#1e293b" stroke-width="4"/>
+            <text x="50" y="66" text-anchor="middle" font-size="52" font-family="serif">🎲</text>
+        </svg>`;
+    }
+    // ══════════════════════════════════════════
+    // 全域狀態
+    // ══════════════════════════════════════════
+    const socket = typeof io !== 'undefined' ? io() : { emit: ()=>{}, on: ()=>{}, id: 'local-' + Math.random().toString(36).slice(2) };
+    let players = [], currentPlayerIndex = 0, questions = [], myId = null;
+    const icons  = ["🚢","✈️","🚗","🚀","🛸"];
+    const colors = ["#ef4444","#3b82f6","#10b981","#f59e0b","#8b5cf6"];
+
+    // 機會 & 命運題庫
+    let chanceQuestions  = [];   // { q, a }[]
+    let destinyQuestions = [];   // { q, a }[]
+    let chancePool  = [];        // 尚未抽過的機會題
+    let destinyPool = [];        // 尚未抽過的命運題
+
+    function resetPools() {
+        chancePool  = [...chanceQuestions];
+        destinyPool = [...destinyQuestions];
+    }
+
+    function pickQuestion(type) {
+        let pool = type === 'chance' ? chancePool : destinyPool;
+        const bank = type === 'chance' ? chanceQuestions : destinyQuestions;
+        if (bank.length === 0) return null;
+        // 全抽完了就重填
+        if (pool.length === 0) {
+            if (type === 'chance') chancePool  = [...chanceQuestions];
+            else                   destinyPool = [...destinyQuestions];
+            pool = type === 'chance' ? chancePool : destinyPool;
+        }
+        const idx = Math.floor(Math.random() * pool.length);
+        const item = pool.splice(idx, 1)[0];
+        return item;
+    }
+
+    // ══════════════════════════════════════════
+    // 步驟 0：題庫管理
+    // ══════════════════════════════════════════
+    function switchTab(type) {
+        document.getElementById('panel-chance').classList.toggle('hidden', type !== 'chance');
+        document.getElementById('panel-destiny').classList.toggle('hidden', type !== 'destiny');
+        document.getElementById('tab-chance').classList.toggle('active', type === 'chance');
+        document.getElementById('tab-destiny').classList.toggle('active', type !== 'chance');
+    }
+
+    function handleFileUpload(type) {
+        const file = document.getElementById(type + '-file').files[0];
+        if (!file) return;
+        document.getElementById(type + '-file-name').textContent = file.name;
+        const reader = new FileReader();
+        reader.onload = e => {
+            document.getElementById(type + '-text').value = e.target.result;
+            parseAndPreview(type);
+        };
+        reader.readAsText(file, 'UTF-8');
+    }
+
+    function parseQBank(text) {
+        const result = [];
+        text.split('\n').forEach(line => {
+            line = line.trim();
+            if (!line) return;
+            const m = line.match(/(.+?)[?？:：\t,，\s]+(.+)$/);
+            if (m) result.push({ q: m[1].trim(), a: m[2].trim() });
+        });
+        return result;
+    }
+
+    function parseAndPreview(type) {
+        const text  = document.getElementById(type + '-text').value;
+        const items = parseQBank(text);
+        if (type === 'chance')  chanceQuestions  = items;
+        else                    destinyQuestions = items;
+
+        const preview = document.getElementById(type + '-preview');
+        const tag  = type === 'chance' ? 'tag-chance' : 'tag-destiny';
+        const icon = type === 'chance' ? '❓' : '🔮';
+        preview.innerHTML = items.length === 0
+            ? '<p class="text-gray-400 font-bold">尚未解析到題目，請確認格式。</p>'
+            : items.map((item, i) => `
+                <div class="qbank-card flex items-start gap-3">
+                    <span class="qbank-tag ${tag} shrink-0">${icon} #${i+1}</span>
+                    <div>
+                        <div class="font-black">${escHtml(item.q)}</div>
+                        <div class="text-sm text-gray-500 font-bold mt-0.5">答：${escHtml(item.a)}</div>
+                    </div>
+                </div>`).join('');
+
+        document.getElementById('count-chance').textContent  = chanceQuestions.length;
+        document.getElementById('count-destiny').textContent = destinyQuestions.length;
+
+    }
+
+    function escHtml(s) {
+        return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+    }
+
+    function goToStep2() {
+        document.getElementById('step-1').classList.add('hidden');
+        document.getElementById('step-2').classList.remove('hidden');
+        new QRCode(document.getElementById("qrcode-container"), {
+            text: window.location.href + "?isRemote=true",
+            width: 200, height: 200
+        });
+        myId = socket.id;
+    }
+
+    // ══════════════════════════════════════════
+    // 連線初始化
+    // ══════════════════════════════════════════
+    const urlParams = new URLSearchParams(window.location.search);
+    if (urlParams.has('isRemote')) {
+        document.getElementById('step-1').classList.add('hidden');
+        document.getElementById('remote-join').classList.remove('hidden');
+    }
+
+    function joinAsPlayer() {
+        const name = document.getElementById('p-name-input').value.trim();
+        if (!name) return alert("請輸入暱稱");
+        socket.emit('player_join', { name });
+        document.getElementById('remote-join').innerHTML = "<h2 class='text-2xl font-black p-10'>已連線，請等待房主開始...</h2>";
+        myId = socket.id;
+    }
+
+    socket.on('update_lobby', (playerList) => {
+        document.getElementById('player-setup-list').innerHTML = playerList.map((p, i) =>
+            `<div class='p-2 bg-slate-100 border-l-4 border-black'>${icons[i]} ${p.name}</div>`
+        ).join('');
+        if (playerList.length > 0) document.getElementById('start-game-btn').classList.remove('hidden');
+    });
+
+    socket.on('game_start', (data) => {
+        players          = data.players;
+        questions        = data.questions;
+        chanceQuestions  = data.chanceQuestions  || [];
+        destinyQuestions = data.destinyQuestions || [];
+        resetPools();
+        currentPlayerIndex = data.currentPlayerIndex || 0;
+        players.forEach(pl => { if (pl.money === undefined || pl.money === 0) pl.money = 15000; });
+
+        // 重置狀態（重新開始時也適用）
+        gameOver = false;
+        landStatus = data.landStatus || boardData.map(d => ({ ownerId: null, currentPrice: d.price || 0 }));
+        currentQuizData = null;
+
+        // 關閉所有彈窗
+        document.getElementById('modal').classList.add('hidden');
+        document.getElementById('quiz-modal').classList.add('hidden');
+
+        // 隱藏設定/加入畫面，顯示遊戲（全螢幕）
+        ['step-1','step-2','remote-join'].forEach(id => document.getElementById(id).classList.add('hidden'));
+        document.getElementById('game-screen').classList.add('visible');
+        document.getElementById('roll-btn').disabled = false;
+
+        // 重建棋盤（清除舊格子）
+        const board = document.getElementById('board');
+        board.innerHTML = '<div class="center-logo">MOLOPOLY</div>';
+        initBoard();
+        updateUI();
+        document.getElementById('dice-display').innerHTML = makeDiceIdleSVG();
+    });
+
+    function emitStart() {
+        socket.emit('request_start', { questions: [], chanceQuestions, destinyQuestions });
+    }
+
+    // ══════════════════════════════════════════
+    // 地圖資料
+    // ══════════════════════════════════════════
+    const boardData = [
+        { name:"起點",  type:"start",      color:"bg-black text-white", price:"+2000", icon:"🚩" },
+        { name:"台北",  type:"city",   price:3000, icon:"🏛️" },
+        { name:"機會",  type:"chance",     color:"bg-yellow-50",  icon:"❓" },
+        { name:"所得稅",type:"tax",        color:"bg-gray-100",   price:"-1000", icon:"💸" },
+        { name:"首爾",  type:"city",   price:2500, icon:"🥢" },
+        { name:"東京",  type:"city",   price:4000, icon:"🗼" },
+        { name:"曼谷",  type:"city",   price:1500, icon:"🐘" },
+        { name:"命運",  type:"destiny",    color:"bg-indigo-50",  icon:"🔮" },
+        { name:"新加坡",type:"city",   price:3200, icon:"🦁" },
+        { name:"吉隆坡",type:"city",   price:1800, icon:"🇲🇾" },
+        { name:"邊檢站",type:"border",     color:"bg-red-600 text-white", price:"-2500", icon:"🛂" },
+        { name:"雪梨",  type:"city",   price:2800, icon:"⛵" },
+        { name:"奧克蘭",type:"city",   price:2200, icon:"🥝" },
+        { name:"機會",  type:"chance",     color:"bg-yellow-50",  icon:"❓" },
+        { name:"墨爾本",type:"city",   price:2400, icon:"🐨" },
+        { name:"所得稅",type:"tax",        color:"bg-gray-100",   price:"-1000", icon:"💸" },
+        { name:"杜拜",  type:"city",   price:4500, icon:"🏙️" },
+        { name:"命運",  type:"destiny",    color:"bg-indigo-50",  icon:"🔮" },
+        { name:"伊斯坦堡",type:"city", price:2000, icon:"🕌" },
+        { name:"開普敦",type:"city",   price:1800, icon:"⛰️" },
+        { name:"休假中心",type:"vacation", color:"bg-blue-600 text-white", price:"暫停", icon:"🏖️" },
+        { name:"倫敦",  type:"city",   price:3800, icon:"🎡" },
+        { name:"機會",  type:"chance",     color:"bg-yellow-50",  icon:"❓" },
+        { name:"巴黎",  type:"city",   price:4200, icon:"🗼" },
+        { name:"柏林",  type:"city",   price:3500, icon:"🍺" },
+        { name:"所得稅",type:"tax",        color:"bg-gray-100",   price:"-1000", icon:"💸" },
+        { name:"莫斯科",type:"city",   price:2600, icon:"🏰" },
+        { name:"命運",  type:"destiny",    color:"bg-indigo-50",  icon:"🔮" },
+        { name:"維也納",type:"city",   price:2800, icon:"🎻" },
+        { name:"斯德哥爾摩",type:"city",price:2500,icon:"🇸🇪" },
+        { name:"遣返禁地",type:"repatriate",color:"bg-red-900 text-white",icon:"🚫" },
+        { name:"紐約",  type:"city",   price:5000, icon:"🍎" },
+        { name:"多倫多",type:"city",   price:3000, icon:"🍁" },
+        { name:"機會",  type:"chance",     color:"bg-yellow-50",  icon:"❓" },
+        { name:"溫哥華",type:"city",   price:2800, icon:"🏔️" },
+        { name:"洛杉磯",type:"city",   price:3500, icon:"🎬" },
+        { name:"墨西哥",type:"city",   price:1500, icon:"🌮" },
+        { name:"命運",  type:"destiny",    color:"bg-indigo-50",  icon:"🔮" },
+        { name:"布宜諾斯",type:"city", price:1800, icon:"⚽" },
+        { name:"里約",  type:"city",   price:2000, icon:"💃" }
+    ];
+    let landStatus = boardData.map(d => ({ ownerId: null, currentPrice: d.price || 0 }));
+
+    // ══════════════════════════════════════════
+    // 遊戲同步邏輯
+    // ══════════════════════════════════════════
+    function requestRoll() {
+        if (players[currentPlayerIndex].id !== socket.id) return alert("還沒輪到你！");
+        const roll = Math.floor(Math.random() * 6) + 1;
+        socket.emit('action_roll', { roll });
+    }
+
+    socket.on('sync_roll', async (data) => {
+        const p = players[currentPlayerIndex];
+        const dice = document.getElementById('dice-display');
+        document.getElementById('roll-btn').disabled = true;
+        dice.classList.add('dice-animation');
+        dice.innerHTML = makeDiceIdleSVG();
+        await new Promise(r => setTimeout(r, 800));
+        dice.classList.remove('dice-animation');
+        dice.innerHTML = makeDiceSVG(data.roll);
+
+        if (p.isSkipping) {
+            p.isSkipping = false;
+            showModal("休息中", "這回合你在休假中心，下回合可行動。", [
+                { text:"結束回合", action: () => socket.emit('request_next') }
+            ]);
+            return;
+        }
+
+        const oldPos = p.pos;
+        p.pos = (p.pos + data.roll) % 40;
+        if (p.pos < oldPos || p.pos === 0) p.money += 2000;
+
+        updateTokens(); updateUI();
+        if (socket.id === p.id) processEffect(p);
+    });
+
+    // ══════════════════════════════════════════
+    // 核心效果處理（含機會/命運答題）
+    // ══════════════════════════════════════════
+    function processEffect(p) {
+        const cell = boardData[p.pos];
+        const land = landStatus[p.pos];
+
+        if (cell.type === 'chance') {
+            triggerQuizModal('chance', p);
+        }
+        else if (cell.type === 'destiny') {
+            triggerQuizModal('destiny', p);
+        }
+        else if (cell.type === 'city' && land.ownerId === null) {
+            const canAffordBuy = p.money - land.currentPrice > 0;
+            showModal(`🏙️ ${cell.name}`,
+                `<div class="mb-3 text-center">
+                    <div class="text-4xl mb-2">${cell.icon}</div>
+                    <div class="text-lg font-black">售價 $${land.currentPrice.toLocaleString()}</div>
+                    <div class="text-gray-500 font-bold text-sm mt-1">現有資金 $${p.money.toLocaleString()}</div>
+                </div>
+                ${!canAffordBuy ? `<div class="px-3 py-2 bg-red-50 border-2 border-red-400 text-red-700 font-bold text-sm">⚠️ 資金不足，無法購買此地。</div>` : ''}`,
+                [
+                    {
+                        text: "購買",
+                        disabled: !canAffordBuy,
+                        action: () => {
+                            if (!canAffordBuy) return;
+                            p.money -= land.currentPrice;
+                            land.ownerId = p.id;
+                            p.lands = (p.lands || 0) + 1;
+                            socket.emit('sync_game_data', { players, landStatus, pos: p.pos });
+                            socket.emit('request_next');
+                        }
+                    },
+                    { text: "路過", action: () => socket.emit('request_next') }
+                ]
+            );
+        }
+        else if (cell.type === 'city' && land.ownerId && land.ownerId !== p.id) {
+            const owner    = players.find(pl => pl.id === land.ownerId);
+            const toll     = Math.floor(land.currentPrice / 2);
+            const buyPrice = land.currentPrice * 2;
+            const ownerName = owner ? `${owner.icon} ${owner.name}` : '他人';
+
+            const canAffordBuy = (p.money - buyPrice) > 0;  // 收購後仍為正數才允許
+
+            const buyCardHtml = canAffordBuy
+                ? `<div class="border-4 border-blue-400 bg-blue-50 p-3">
+                        <div class="text-2xl mb-1">🤝</div>
+                        <div class="font-black">強制收購</div>
+                        <div class="text-red-600 font-black text-lg mt-1">－$${buyPrice.toLocaleString()}</div>
+                        <div class="text-gray-500 text-xs mt-1">對方失去此地 +$${buyPrice.toLocaleString()}</div>
+                   </div>`
+                : `<div class="border-4 border-gray-300 bg-gray-100 p-3">
+                        <div class="text-2xl mb-1">🚫</div>
+                        <div class="font-black text-gray-400">強制收購</div>
+                        <div class="text-gray-400 font-black text-lg mt-1">－$${buyPrice.toLocaleString()}</div>
+                        <div class="text-red-500 text-xs font-black mt-1">金額不足</div>
+                   </div>`;
+
+            showModal(`🏙️ ${cell.name}`,
+                `<div class="mb-3">這塊地屬於 <b>${ownerName}</b>（面額 $${land.currentPrice.toLocaleString()}）</div>
+                ${!canAffordBuy ? `<div class="mb-3 px-3 py-2 bg-red-50 border-2 border-red-400 text-red-700 font-bold text-sm">⚠️ 收購金額不足，請繳交過路費繼續遊戲。</div>` : ''}
+                <div class="grid grid-cols-2 gap-3 text-center text-sm mb-1">
+                    <div class="border-4 border-yellow-400 bg-yellow-50 p-3">
+                        <div class="text-2xl mb-1">🛣️</div>
+                        <div class="font-black">繳過路費</div>
+                        <div class="text-red-600 font-black text-lg mt-1">－$${toll.toLocaleString()}</div>
+                        <div class="text-gray-500 text-xs mt-1">對方獲得 +$${toll.toLocaleString()}</div>
+                    </div>
+                    ${buyCardHtml}
+                </div>`,
+                [
+                    {
+                        text: `繳過路費 $${toll.toLocaleString()}`,
+                        action: () => {
+                            p.money -= toll;
+                            if (owner) owner.money += toll;
+                            socket.emit('sync_game_data', { players, landStatus });
+                            socket.emit('request_next');
+                        }
+                    },
+                    {
+                        text: `雙倍收購 $${buyPrice.toLocaleString()}`,
+                        disabled: !canAffordBuy,
+                        action: () => {
+                            if (!canAffordBuy) return;
+                            p.money -= buyPrice;
+                            if (owner) {
+                                owner.money += buyPrice;
+                                owner.lands = Math.max(0, (owner.lands || 1) - 1);
+                            }
+                            land.ownerId = p.id;
+                            p.lands = (p.lands || 0) + 1;
+                            updateVisual(p.pos, p);
+                            socket.emit('sync_game_data', { players, landStatus, pos: p.pos });
+                            socket.emit('request_next');
+                        }
+                    }
+                ]
+            );
+        }
+        else if (cell.type === 'tax') {
+            const amount = 1000;
+            p.money -= amount;
+            showModal("繳稅！", `繳交所得稅 $${amount}`, [
+                { text:"繼續", action: () => { socket.emit('sync_game_data', { players, landStatus }); socket.emit('request_next'); }}
+            ]);
+        }
+        else if (cell.type === 'vacation') {
+            p.isSkipping = true;
+            showModal("休假中心！", "下一回合暫停行動，好好休息吧。", [
+                { text:"知道了", action: () => socket.emit('request_next') }
+            ]);
+        }
+        else if (cell.type === 'border') {
+            p.money -= 2500;
+            showModal("邊檢站！", "被查到偷渡，罰款 $2500！", [
+                { text:"認罰", action: () => { socket.emit('sync_game_data', { players, landStatus }); socket.emit('request_next'); }}
+            ]);
+        }
+        else if (cell.type === 'repatriate') {
+            p.pos = 0; // 強制遣返回起點，不領 $2000
+            updateTokens();
+            showModal("遣返禁地！", "護照被沒收，強制遣返回起點！<br><span class='text-red-600 font-black'>不領過路費 $2000</span>", [
+                { text:"慘了", action: () => { socket.emit('sync_game_data', { players, landStatus }); socket.emit('request_next'); }}
+            ]);
+        }
+        else {
+            setTimeout(() => socket.emit('request_next'), 800);
+        }
+    }
+
+    // ══════════════════════════════════════════
+    // 隨機事件池（扣錢 & 傳送）
+    // ══════════════════════════════════════════
+    const fineEvents = [
+        { desc: "被開超速罰單！",       fine: 500  },
+        { desc: "餐廳帳單算錯，補繳！", fine: 800  },
+        { desc: "闖紅燈被抓，繳罰款！", fine: 1000 },
+        { desc: "行李超重，繳超重費！", fine: 1200 },
+        { desc: "繳過路費！",            fine: 1500 },
+        { desc: "護照遺失補辦費！",      fine: 2000 },
+    ];
+    const teleportEvents = [
+        { desc: "獲得免費度假券！直送休假中心，下回合暫停。", icon: "🏖️", targetPos: 20, targetName: "休假中心", skipTurn: true },
+        { desc: "邊境隨機抽查！直送邊檢站，罰款 $2500！",     icon: "🛂", targetPos: 10, targetName: "邊檢站",   fine: 2500 },
+        { desc: "護照出問題，遭強制遣返！移至遣返禁地，再送回起點，不領過路費！", icon: "🚫", targetPos: 0, targetName: "起點（遣返）", noBonus: true },
+        { desc: "迷路了！回到起點，過路費 $2000 入袋！",       icon: "🚩", targetPos: 0,  targetName: "起點",   bonus: 2000 },
+    ];
+
+    function pickRandomEvent(type) {
+        const bank = type === 'chance' ? chanceQuestions : destinyQuestions;
+        // 三選一等機率：0=題庫, 1=扣錢, 2=傳送
+        const choice = Math.floor(Math.random() * 3);
+        if (choice === 0) {
+            // 原始題庫為空才改扣錢（pool 空只是這輪抽完，會自動重填）
+            if (bank.length === 0) return { kind: 'fine', event: fineEvents[Math.floor(Math.random() * fineEvents.length)] };
+            return { kind: 'quiz' };
+        }
+        if (choice === 1) return { kind: 'fine', event: fineEvents[Math.floor(Math.random() * fineEvents.length)] };
+        return { kind: 'teleport', event: teleportEvents[Math.floor(Math.random() * teleportEvents.length)] };
+    }
+
+    // ══════════════════════════════════════════
+    // 答題彈窗邏輯
+    // ══════════════════════════════════════════
+    let currentQuizData = null;
+
+    function triggerQuizModal(type, p) {
+        const typeLabel = type === 'chance' ? '❓ 機會' : '🔮 命運';
+        const tagClass  = type === 'chance' ? 'tag-chance' : 'tag-destiny';
+        const amounts   = [2000, 3000, 4000];
+        const rewardAmount = amounts[Math.floor(Math.random() * amounts.length)];
+
+        const picked = pickRandomEvent(type);
+
+        // ── 傳送事件 ──
+        if (picked.kind === 'teleport') {
+            const ev = picked.event;
+            p.pos = ev.targetPos;
+
+            if (ev.skipTurn)  p.isSkipping = true;          // 休假中心：下回合暫停
+            if (ev.fine)      p.money -= ev.fine;            // 邊檢站：罰款
+            if (ev.bonus)     p.money += ev.bonus;           // 迷路回起點：領 $2000
+            // noBonus（遣返）：回起點但不給錢，無額外動作
+
+            const extraLine = ev.fine
+                ? `<div class="text-red-600 font-black text-lg mt-2">💸 罰款 $${ev.fine.toLocaleString()}</div>`
+                : ev.bonus
+                ? `<div class="text-green-600 font-black text-lg mt-2">💰 獲得過路費 $${ev.bonus.toLocaleString()}</div>`
+                : ev.noBonus
+                ? `<div class="text-gray-500 font-bold text-sm mt-2">⚠️ 不領過路費 $2000</div>`
+                : '';
+
+            updateTokens();
+            showModal(typeLabel,
+                `<div class="text-center">
+                    <div class="text-5xl mb-3">${ev.icon}</div>
+                    <div class="text-xl font-black mb-2">${ev.desc}</div>
+                    ${extraLine}
+                    <div class="mt-3 text-sm font-bold text-gray-500">➡️ 移動至：${ev.targetName}</div>
+                </div>`,
+                [{ text:"繼續", action: () => { socket.emit('sync_game_data', { players, landStatus }); socket.emit('request_next'); }}]
+            );
+            return;
+        }
+
+        // ── 扣錢事件 ──
+        if (picked.kind === 'fine') {
+            const ev = picked.event;
+            p.money -= ev.fine;
+            showModal(typeLabel,
+                `<div class="text-center">
+                    <div class="text-5xl mb-3">💸</div>
+                    <div class="text-xl font-black mb-2">${ev.desc}</div>
+                    <div class="text-red-600 font-black text-2xl mt-2">扣除 $${ev.fine}</div>
+                </div>`,
+                [{ text:"認罰", action: () => { socket.emit('sync_game_data', { players, landStatus }); socket.emit('request_next'); }}]
+            );
+            return;
+        }
+
+        // ── 答題事件 ──
+        const item = pickQuestion(type);
+        if (!item) return; // 題庫空（理論上不會到這裡）
+        currentQuizData = { p, correct_ans: item.a, rewardAmount, type };
+
+        const modal = document.getElementById('quiz-modal');
+        const badge = document.getElementById('quiz-type-badge');
+        badge.className = `qbank-tag ${tagClass} text-sm px-3 py-1`;
+        badge.textContent = typeLabel;
+        document.getElementById('quiz-question').textContent = item.q;
+        document.getElementById('quiz-answer-input').value = '';
+        document.getElementById('quiz-result').classList.add('hidden');
+        document.getElementById('quiz-submit-btn').disabled = false;
+        document.getElementById('quiz-submit-btn').textContent = '確認答案';
+        document.getElementById('quiz-modal-inner').className =
+            'quiz-modal bg-white w-full max-w-lg border-[8px] border-black p-8 shadow-[10px_10px_0px_black]';
+        modal.classList.remove('hidden');
+        setTimeout(() => document.getElementById('quiz-answer-input').focus(), 100);
+    }
+
+    function submitQuizAnswer() {
+        if (!currentQuizData) return;
+        const input = document.getElementById('quiz-answer-input').value.trim();
+        const { p, correct_ans, rewardAmount, type } = currentQuizData;
+
+        const correct = input.toLowerCase().replace(/\s+/g,'') === correct_ans.toLowerCase().replace(/\s+/g,'');
+        const change  = correct ? rewardAmount : -rewardAmount;
+        p.money += change;
+
+        // 視覺反饋
+        const inner = document.getElementById('quiz-modal-inner');
+        inner.classList.add(correct ? 'answer-correct' : 'answer-wrong');
+        const result = document.getElementById('quiz-result');
+        result.classList.remove('hidden');
+        result.className = `mb-4 p-4 border-4 text-center ${correct ? 'border-green-500 bg-green-50' : 'border-red-500 bg-red-50'}`;
+        document.getElementById('quiz-result-text').textContent = correct ? '🎉 答對了！' : '❌ 答錯了！';
+        document.getElementById('quiz-result-sub').textContent = correct
+            ? `正確答案：${correct_ans}`
+            : `正確答案是：${correct_ans}，你答的是：${input || '（空白）'}`;
+        const badge = document.getElementById('quiz-money-badge');
+        badge.innerHTML = `<span class="money-badge ${correct ? 'money-plus' : 'money-minus'}">${correct ? '+' : ''}${change.toLocaleString()} 元</span>`;
+
+        // 禁用確認鍵，改為繼續
+        document.getElementById('quiz-submit-btn').disabled = true;
+        document.getElementById('quiz-action').innerHTML = `
+            <button onclick="closeQuizAndNext()" class="btn-action flex-1 text-lg">繼續</button>`;
+
+        updateUI();
+    }
+
+    function closeQuizAndNext() {
+        document.getElementById('quiz-modal').classList.add('hidden');
+        currentQuizData = null;
+        socket.emit('sync_game_data', { players, landStatus });
+        socket.emit('request_next');
+    }
+
+    // ══════════════════════════════════════════
+    // Socket 同步
+    // ══════════════════════════════════════════
+    socket.on('update_game_state', (data) => {
+        players    = data.players;
+        landStatus = data.landStatus;
+        if (data.pos !== undefined) {
+            const owner = players.find(pl => pl.id === landStatus[data.pos]?.ownerId);
+            if (owner) updateVisual(data.pos, owner);
+        }
+        updateUI(); updateTokens();
+    });
+
+    socket.on('next_turn_sync', (nextIndex) => {
+        currentPlayerIndex = nextIndex;
+        if (!gameOver) { hideModal(); updateUI(); }
+    });
+
+    socket.on('game_over_sync', (payload) => {
+        if (gameOver) return;   // 觸發者自己已顯示，略過重複
+        gameOver = true;
+        players    = payload.players;
+        landStatus = payload.landStatus;
+        document.getElementById('roll-btn').disabled = true;
+        document.getElementById('quiz-modal').classList.add('hidden');
+        hideModal();
+        showGameOverModal(payload.winnerId, payload.loserId, socket.id === payload.hostId);
+    });
+
+    // ══════════════════════════════════════════
+    // 棋盤初始化
+    // ══════════════════════════════════════════
+    function initBoard() {
+        const board = document.getElementById('board');
+        const cells = [];
+        for (let i = 0;  i <= 10; i++) cells[i]  = { ...boardData[i],       g: `1 / ${i+1}` };
+        for (let i = 11; i <= 19; i++) cells[i]  = { ...boardData[i],       g: `${i-9} / 11` };
+        for (let i = 20; i <= 30; i++) cells[i]  = { ...boardData[i],       g: `11 / ${11-(i-20)}` };
+        for (let i = 31; i <= 39; i++) cells[i]  = { ...boardData[i],       g: `${11-(i-30)} / 1` };
+
+        cells.forEach((d, i) => {
+            const priceStr = d.price ? (typeof d.price === 'number' ? '$'+d.price : d.price) : '';
+            board.innerHTML += `
+            <div id="cell-${i}" class="cell border border-gray-300 ${d.color||''}" style="grid-area:${d.g}">
+                <div class="cell-name">${d.name}</div>
+                <div class="cell-icon">${d.icon}</div>
+                <div id="tokens-${i}" class="flex flex-wrap justify-center gap-0.5 absolute bottom-3 left-0 right-0 z-20 px-0.5"></div>
+                <div id="owner-${i}" class="text-[7px] font-bold px-1 rounded text-white hidden z-10 absolute top-1 right-1"></div>
+                <div class="price-text">${priceStr}</div>
+            </div>`;
+        });
+        updateTokens();
+    }
+
+    // ══════════════════════════════════════════
+    // 勝負判斷
+    // ══════════════════════════════════════════
+    let gameOver = false;
+
+    function countLands(pl) {
+        return landStatus.filter(l => l.ownerId === pl.id).length;
+    }
+
+    function calcTotalWealth(pl) {
+        const landValue = landStatus
+            .filter(l => l.ownerId === pl.id)
+            .reduce((sum, l) => sum + (typeof l.currentPrice === 'number' ? l.currentPrice : 0), 0);
+        return pl.money + landValue;
+    }
+
+    function checkWinLose() {
+        if (gameOver) return;
+
+        const winner = players.find(pl => countLands(pl) >= 10);
+        const loser  = players.find(pl => pl.money <= 0);
+
+        if (!winner && !loser) return;
+        gameOver = true;
+        document.getElementById('roll-btn').disabled = true;
+
+        // 廣播遊戲結束給所有玩家（包含自己）
+        socket.emit('sync_game_data', { players, landStatus });
+        socket.emit('game_over_broadcast', {
+            players,
+            landStatus,
+            winnerId: winner ? winner.id : null,
+            loserId:  loser  ? loser.id  : null,
+        });
+
+        // 自己也立刻顯示（傳 id 讓 showGameOverModal 自行查找）
+        document.getElementById('quiz-modal').classList.add('hidden');
+        showGameOverModal(winner ? winner.id : null, loser ? loser.id : null, true);
+    }
+
+    function showGameOverModal(winner, loser, isHost) {
+        // winner / loser 可能是物件或 null（從 game_over_sync 傳來時是 id，需重新找）
+        if (winner && typeof winner === 'string') winner = players.find(p => p.id === winner) || null;
+        if (loser  && typeof loser  === 'string') loser  = players.find(p => p.id === loser)  || null;
+
+        const ranked = [...players].map(pl => ({
+            pl,
+            lands:    countLands(pl),
+            wealth:   calcTotalWealth(pl),
+            isWinner: winner && pl.id === winner.id,
+            isLoser:  loser  && pl.id === loser.id,
+        }));
+        ranked.sort((a, b) => {
+            if (a.isWinner && !b.isWinner) return -1;
+            if (!a.isWinner && b.isWinner) return 1;
+            if (a.isLoser  && !b.isLoser)  return 1;
+            if (!a.isLoser  && b.isLoser)  return -1;
+            return b.wealth - a.wealth;
+        });
+
+        const medals = ['🥇','🥈','🥉','4️⃣','5️⃣'];
+        const reasonText = winner
+            ? `🏆 <b>${winner.icon} ${winner.name}</b> 擁有 10 塊土地，獲勝！`
+            : `💀 <b>${loser.icon} ${loser.name}</b> 資金耗盡，宣告破產！`;
+
+        const rows = ranked.map((r, i) => {
+            const tag = r.isWinner
+                ? `<span class="inline-block bg-yellow-400 text-black text-xs font-black px-2 py-0.5 border border-black ml-1">勝利</span>`
+                : r.isLoser
+                ? `<span class="inline-block bg-red-500 text-white text-xs font-black px-2 py-0.5 border border-black ml-1">破產</span>`
+                : '';
+            const rowBg = r.isWinner ? 'bg-yellow-50' : (r.isLoser ? 'bg-red-50' : 'bg-white');
+            const moneyDisplay   = `<span class="${r.isLoser ? 'text-red-600' : ''}">$${r.pl.money.toLocaleString()}</span>`;
+            const wealthDisplay  = r.isLoser ? `<span class="text-red-400">破產</span>`
+                                 : r.isWinner ? `<span class="text-yellow-600 font-black">👑 勝利</span>`
+                                 : `$${r.wealth.toLocaleString()}`;
+            return `
+            <tr class="${rowBg}">
+                <td class="p-2 font-black text-lg border border-gray-300 text-center">${r.isLoser ? '💀' : (medals[i] || (i+1)+'.')}</td>
+                <td class="p-2 font-black border border-gray-300">${r.pl.icon} ${r.pl.name}${tag}</td>
+                <td class="p-2 font-mono font-bold border border-gray-300">${moneyDisplay}</td>
+                <td class="p-2 font-bold border border-gray-300 text-center">${r.lands}</td>
+                <td class="p-2 font-mono font-bold border border-gray-300">${wealthDisplay}</td>
+            </tr>`;
+        }).join('');
+
+        const actions = isHost
+            ? [{ text:'🔄 重新開始', action: () => socket.emit('request_restart') }]
+            : [{ text:'⏳ 等待房主重新開始…', action: () => {}, disabled: true }];
+
+        showModal('🎮 遊戲結束！',
+            `<div class="mb-5 text-lg p-3 border-4 ${winner ? 'border-yellow-400 bg-yellow-50' : 'border-red-500 bg-red-50'}">${reasonText}</div>
+            <table class="w-full text-sm border-collapse border-2 border-black">
+                <thead>
+                    <tr class="bg-slate-900 text-white">
+                        <th class="p-2 border border-gray-600">名次</th>
+                        <th class="p-2 border border-gray-600">玩家</th>
+                        <th class="p-2 border border-gray-600">現金</th>
+                        <th class="p-2 border border-gray-600">土地數</th>
+                        <th class="p-2 border border-gray-600">總資產</th>
+                    </tr>
+                </thead>
+                <tbody>${rows}</tbody>
+            </table>
+            ${!isHost ? '<p class="mt-4 text-center text-gray-500 font-bold text-sm">請等待房主確認後重新開始</p>' : ''}`,
+            actions
+        );
+    }
+
+    // ══════════════════════════════════════════
+    // UI 工具
+    // ══════════════════════════════════════════
+    function updateUI() {
+        const p = players[currentPlayerIndex];
+        if (!p) return;
+        document.getElementById('active-player-name').innerText  = p.name;
+        document.getElementById('active-player-token').innerText = p.icon;
+        document.getElementById('active-player-token').style.backgroundColor = p.color;
+        document.getElementById('active-player-money').innerText = `$ ${p.money.toLocaleString()}`;
+        document.getElementById('roll-btn').disabled = (p.id !== socket.id);
+        document.getElementById('player-status-list').innerHTML = players.map(pl => {
+            const lands = countLands(pl);
+            const isCurrent = pl.id === p.id;
+            const moneyColor = pl.money < 0 ? 'text-red-600' : 'text-green-700';
+            return `
+            <div class='p-3 border-4 border-black ${isCurrent ? 'bg-yellow-100' : 'bg-white'}'>
+                <div class="flex justify-between items-center">
+                    <span class="font-black text-base">${pl.icon} ${pl.name}</span>
+                    <span class="font-black text-xs bg-slate-800 text-white px-2 py-0.5 rounded">${lands}/10 塊</span>
+                </div>
+                <div class="flex justify-between mt-1">
+                    <span class="text-xs font-bold text-gray-500">持有現金</span>
+                    <b class="font-mono ${moneyColor}">$${pl.money.toLocaleString()}</b>
+                </div>
+            </div>`;
+        }).join('');
+
+        checkWinLose();
+    }
+
+    function updateTokens() {
+        for (let i = 0; i < 40; i++) {
+            const el = document.getElementById(`tokens-${i}`);
+            if (el) el.innerHTML = '';
+        }
+        players.forEach(p => {
+            const token = document.createElement('div');
+            token.className = "player-token";
+            token.style.background = p.color;
+            token.innerText = p.icon;
+            const container = document.getElementById(`tokens-${p.pos}`);
+            if (container) container.appendChild(token);
+        });
+    }
+
+    function updateVisual(pos, p) {
+        const tag = document.getElementById(`owner-${pos}`);
+        if (!tag) return;
+        tag.innerText = `${p.icon} 領地`;
+        tag.classList.remove('hidden');
+        tag.style.backgroundColor = p.color;
+        document.getElementById(`cell-${pos}`).style.boxShadow = `inset 0 0 0 4px ${p.color}`;
+    }
+
+    function showModal(t, c, a) {
+        document.getElementById('modal-title').innerText   = t;
+        document.getElementById('modal-content').innerHTML = c;
+        const ac = document.getElementById('modal-action');
+        ac.innerHTML = '';
+        a.forEach(btn => {
+            const b = document.createElement('button');
+            b.className = "btn-action"; b.innerText = btn.text;
+            b.onclick = btn.action;
+            if (btn.disabled) b.disabled = true;
+            ac.appendChild(b);
+        });
+        document.getElementById('modal').classList.remove('hidden');
+    }
+    function hideModal() {
+        if (gameOver) return;   // 遊戲結束後禁止關閉彈窗
+        document.getElementById('modal').classList.add('hidden');
+    }
+</script>
+</body>
+</html>
